@@ -43,5 +43,13 @@ export async function apiFetch<T = unknown>(
   }
 
   const res = await fetch(url, { ...options, headers });
-  return (await res.json()) as T;
+  const text = await res.text();
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return {
+      ok: false,
+      error: text ? text.slice(0, 140) : `HTTP ${res.status}`,
+    } as T;
+  }
 }

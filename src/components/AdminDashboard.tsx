@@ -111,6 +111,43 @@ function resolveColorHex(colorName: string): string {
   return COLOR_HEX_MAP[trimmed.toLowerCase()] || '#111111';
 }
 
+function compressImageToDataUrl(file: File, maxDim = 900, quality = 0.78): Promise<string> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const rawUrl = String(reader.result || '');
+      if (!rawUrl) {
+        resolve('');
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+          const w = Math.max(1, Math.round(img.width * scale));
+          const h = Math.max(1, Math.round(img.height * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(rawUrl);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, w, h);
+          resolve(canvas.toDataURL('image/jpeg', quality));
+        } catch {
+          resolve(rawUrl);
+        }
+      };
+      img.onerror = () => resolve(rawUrl);
+      img.src = rawUrl;
+    };
+    reader.onerror = () => resolve('');
+    reader.readAsDataURL(file);
+  });
+}
+
 export function AdminDashboard() {
   const [lang, setLang] = useState<Language>('uz');
   const [tab, setTab] = useState<AdminTab>('overview');
@@ -186,6 +223,7 @@ export function AdminDashboard() {
   );
   const [newProdImages, setNewProdImages] = useState<string[]>([]);
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
+  const [savingProduct, setSavingProduct] = useState(false);
 
   const [expCategory, setExpCategory] = useState<Expense['category']>('marketing');
   const [expAmount, setExpAmount] = useState(10);
@@ -605,15 +643,12 @@ export function AdminDashboard() {
                   type="file"
                   accept="image/jpeg,image/png,image/webp"
                   multiple
-                  onChange={(e) => {
+                  onChange={async (e) => {
                     const files = Array.from(e.target.files || []);
+                    e.target.value = '';
                     for (const file of files) {
-                      const reader = new FileReader();
-                      reader.onload = () => {
-                        const dataUrl = String(reader.result || '');
-                        if (dataUrl) setNewProdImages((prev) => [...prev, dataUrl]);
-                      };
-                      reader.readAsDataURL(file);
+                      const compressed = await compressImageToDataUrl(file);
+                      if (compressed) setNewProdImages((prev) => [...prev, compressed]);
                     }
                   }}
                   className="hidden"
@@ -638,13 +673,19 @@ export function AdminDashboard() {
               <div className="col-span-full flex gap-2">
                 <button
                   type="button"
+                  disabled={savingProduct}
                   onClick={async () => {
+                    if (savingProduct) return;
                     const imagesToSend =
                       newProdImages.length > 0
                         ? newProdImages
                         : newProdImg.trim()
                           ? [newProdImg.trim()]
                           : [];
+                    if (imagesToSend.length === 0) {
+                      notify(lang === 'ru' ? '❌ Добавьте фото или URL' : '❌ Kamida 1 ta rasm yoki Image URL kiriting');
+                      return;
+                    }
                     const sizes = newProdSize
                       .split(',')
                       .map((s) => s.trim())
@@ -655,12 +696,13 @@ export function AdminDashboard() {
                       .filter(Boolean);
                     const finalSizes = sizes.length > 0 ? Array.from(new Set(sizes)) : ['M'];
                     const finalColors = colors.length > 0 ? Array.from(new Set(colors)) : ['Black'];
+                    const safeStock = Number.isFinite(newProdStock) ? Math.max(0, Math.round(newProdStock)) : 0;
                     const builtVariants = finalSizes.flatMap((size) =>
                       finalColors.map((color) => ({
                         size,
                         color,
                         colorHex: resolveColorHex(color),
-                        stock: newProdStock,
+                        stock: safeStock,
                       }))
                     );
                     const existingProduct = editingProductId ? products.find((item) => item.id === editingProductId) : undefined;
@@ -668,62 +710,80 @@ export function AdminDashboard() {
                       const existing = existingProduct?.variants.find(
                         (v) => v.size.toLowerCase() === bv.size.toLowerCase() && v.color.toLowerCase() === bv.color.toLowerCase()
                       );
-                      if (existing && newProdStock === (existingProduct?.variants[0]?.stock ?? newProdStock)) {
+                      if (existing && safeStock === (existingProduct?.variants[0]?.stock ?? safeStock)) {
                         return existing;
                       }
                       return existing ? { ...existing, stock: bv.stock } : bv;
                     });
 
+                    const validCategoryId = categories.some((c) => c.id === newProdCat)
+                      ? newProdCat
+                      : categories[0]?.id || newProdCat || 'cat-tshirts';
+
                     const payload = {
-                      sku: newProdSku || `LX-${Date.now()}`,
-                      categoryId: newProdCat,
-                      brand: newProdBrand || 'LUXURY ATELIER',
+                      sku: (newProdSku || '').trim() || `LX-${Date.now()}`,
+                      categoryId: validCategoryId,
+                      brand: (newProdBrand || '').trim() || 'LUXURY ATELIER',
                       material: newProdMaterial,
-                      price: newProdPrice,
-                      costPrice: newProdCost,
-                      discountPercent: newProdDiscount,
+                      price: Number.isFinite(newProdPrice) ? Math.max(0, newProdPrice) : 0,
+                      costPrice: Number.isFinite(newProdCost) ? Math.max(0, newProdCost) : 0,
+                      discountPercent: Number.isFinite(newProdDiscount) ? Math.min(95, Math.max(0, newProdDiscount)) : 0,
                       name: { uz: newProdNameUz || 'Yangi mahsulot', ru: newProdNameRu || newProdNameUz || 'Новинка', en: newProdNameEn || newProdNameUz || 'New Item' },
                       description: { uz: newProdDescUz, ru: newProdDescRu || newProdDescUz, en: newProdDescEn || newProdDescUz },
                       images: imagesToSend,
                       variants: variantsPayload,
                     };
 
-                    const res = editingProductId
-                      ? await apiFetch<{ ok: boolean }>(`/api/products/${editingProductId}`, {
-                          method: 'PATCH',
-                          body: JSON.stringify(payload),
-                        })
-                      : await apiFetch<{ ok: boolean }>('/api/products', {
-                          method: 'POST',
-                          body: JSON.stringify(payload),
-                        });
+                    setSavingProduct(true);
+                    try {
+                      const res = editingProductId
+                        ? await apiFetch<{ ok: boolean; error?: unknown }>(`/api/products/${editingProductId}`, {
+                            method: 'PATCH',
+                            body: JSON.stringify(payload),
+                          })
+                        : await apiFetch<{ ok: boolean; error?: unknown }>('/api/products', {
+                            method: 'POST',
+                            body: JSON.stringify(payload),
+                          });
 
-                    if (res.ok) {
-                      setEditingProductId(null);
-                      setNewProdSku('');
-                      setNewProdNameUz('');
-                      setNewProdNameRu('');
-                      setNewProdNameEn('');
-                      setNewProdDescUz('');
-                      setNewProdDescRu('');
-                      setNewProdDescEn('');
-                      setNewProdMaterial('');
-                      setNewProdDiscount(0);
-                      setNewProdImages([]);
-                      notify(editingProductId ? '✅ Product updated' : '✅ Product created');
-                      loadAll();
+                      if (res.ok) {
+                        setEditingProductId(null);
+                        setNewProdSku('');
+                        setNewProdNameUz('');
+                        setNewProdNameRu('');
+                        setNewProdNameEn('');
+                        setNewProdDescUz('');
+                        setNewProdDescRu('');
+                        setNewProdDescEn('');
+                        setNewProdMaterial('');
+                        setNewProdDiscount(0);
+                        setNewProdImages([]);
+                        notify(editingProductId ? '✅ Mahsulot yangilandi' : '✅ Mahsulot qo‘shildi');
+                        loadAll();
+                      } else {
+                        const errMsg = typeof res.error === 'string' ? res.error : JSON.stringify(res.error || 'Server error');
+                        notify(`❌ Xatolik: ${errMsg.slice(0, 90)}`);
+                      }
+                    } catch (err) {
+                      notify(`❌ Ulanish xatosi: ${err instanceof Error ? err.message : 'Xatolik'}`);
+                    } finally {
+                      setSavingProduct(false);
                     }
                   }}
-                  className="flex flex-1 items-center justify-center gap-1 rounded-xl bg-[#b89550] py-2.5 text-xs font-semibold text-black"
+                  className="flex flex-1 items-center justify-center gap-1 rounded-xl bg-[#b89550] py-2.5 text-xs font-semibold text-black disabled:opacity-60"
                 >
                   <Plus className="h-4 w-4" />{' '}
-                  {editingProductId
+                  {savingProduct
                     ? lang === 'ru'
-                      ? 'Сохранить'
-                      : 'Saqlash'
-                    : lang === 'ru'
-                      ? 'Добавить товар'
-                      : 'Mahsulot qo‘shish'}
+                      ? 'Сохранение...'
+                      : 'Saqlanmoqda...'
+                    : editingProductId
+                      ? lang === 'ru'
+                        ? 'Сохранить'
+                        : 'Saqlash'
+                      : lang === 'ru'
+                        ? 'Добавить товар'
+                        : 'Mahsulot qo‘shish'}
                 </button>
                 {editingProductId && (
                   <button
