@@ -6,7 +6,7 @@ import { logAdminAudit, writeDb } from '@/lib/db';
 import type { Product } from '@/types';
 
 const createProductSchema = z.object({
-  sku: z.string().min(2),
+  sku: z.string().min(1),
   categoryId: z.string().min(1),
   brand: z.string().min(1),
   price: z.number().nonnegative(),
